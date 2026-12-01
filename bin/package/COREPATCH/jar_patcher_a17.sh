@@ -15,6 +15,9 @@ BACKUP_DIR="$WORK_DIR/backup"
 SCRIPT_DIR="$work_dir/bin/package/COREPATCH"
 TOOLS_DIR="$work_dir/bin/apktool"
 source "${SCRIPT_DIR}/helper.sh"
+
+# SecureShot: cho phép chụp màn hình ở cửa sổ FLAG_SECURE
+source "${SCRIPT_DIR}/secure_windows.sh"
 # Create backup directory
 mkdir -p "$BACKUP_DIR"
 
@@ -744,6 +747,39 @@ print(f"isequal sites patched: {changed}")
 PYEOF
 }
 
+apply_gms_provider_authority_fix() {
+  local decompile_dir="$1"
+  local enable file rc
+
+  enable=$(grep -m1 '^gms_provider_authority_fix=' "$work_dir/config.env" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')
+  [ -z "$enable" ] && enable=true
+  if [ "$enable" != "true" ]; then
+    log "GMS authority: skipped (gms_provider_authority_fix != true)"
+    return 0
+  fi
+
+  file=$(find "$decompile_dir" -type f -path "*/android/app/ActivityThread.smali" -print -quit 2>/dev/null)
+  if [ -z "$file" ]; then
+    warn "GMS authority: ActivityThread.smali not found - skipping"
+    return 0
+  fi
+
+  python3 "$SCRIPT_DIR/patch_gms_authority_a17.py" "$file"
+  rc=$?
+  case "$rc" in
+    0)
+      log "GMS authority: null guard applied or already present"
+      ;;
+    3)
+      warn "GMS authority: expected A17 smali pattern not found - skipping"
+      ;;
+    *)
+      err "GMS authority patcher failed (exit $rc)"
+      return 1
+      ;;
+  esac
+}
+
 apply_a17_extra_framework() {
   local decompile_dir="$1"
   local f v
@@ -1267,6 +1303,7 @@ patch_framework() {
   # Apply feature-specific patches based on flags
   apply_framework_signature_patches "$decompile_dir"
   apply_a17_extra_framework "$decompile_dir"
+  apply_gms_provider_authority_fix "$decompile_dir" || return 1
   apply_boot_state_spoof "$decompile_dir"
   apply_app_spoof "$decompile_dir"
 
@@ -1483,6 +1520,9 @@ patch_services() {
   apply_services_signature_patches "$decompile_dir"
   apply_a17_extra_services "$decompile_dir"
   inject_windowstate_bypass_stub "$decompile_dir"
+
+  # Cho phép chụp màn hình ở app có FLAG_SECURE (ngân hàng, DRM...)
+  apply_no_secure_windows "$decompile_dir"
   #apply_services_disable_secure_flag "$decompile_dir"
 
   # Apply invoke-custom patches (common to all features)
