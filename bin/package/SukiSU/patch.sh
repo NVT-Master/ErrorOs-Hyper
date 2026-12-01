@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0
 # ---------------------------------------------------------------------------
-# SukiSU Ultra 4.3.0-r1 - root sẵn trong ROM, dùng được cho nhiều máy.
+# SukiSU (Nova v3.0.0, fallback Ultra 4.3.0-r1) - root sẵn trong ROM, dùng
+# được cho nhiều máy.
 #
 # Đường đang dùng: boot-patch-v2, nhúng kernelsu.ko của SukiSU vào CHÍNH kernel
 # trong boot.img dưới dạng capsule (tự phục hồi kallsyms/BTF rồi giải
@@ -9,7 +10,7 @@
 #
 # Tính tổng quát:
 #   - KMI tự dò từ chuỗi version của kernel trong boot.img, không hardcode.
-#   - KMI dò ra được thì tải đúng lkm-aarch64-<kmi>_kernelsu.ko của v4.3.0-r1.
+#   - KMI dò ra được thì tải đúng lkm-aarch64-<kmi>_kernelsu.ko của bản đang dùng.
 #   - Dò không được thì đặt sukisu_kmi=<kmi> trong config.env.
 #   - KMI không có trong release thì dừng, in danh sách có sẵn.
 #
@@ -25,7 +26,42 @@ source "$work_dir/functions.sh"
 
 SUKISU_VER=4.3.0-r1
 SUKISU_BUILD=41140
-BASE="https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/download/v${SUKISU_VER}"
+# Repo SukiSU-Ultra đã đổi tên thành SukiSU-Nova và tag cũ v4.3.0-r1 KHÔNG còn
+# (GitHub API 01/12: releases/tags/v4.3.0-r1 -> 404). Giữ cấu hình cũ làm
+# fallback, dùng Nova làm nguồn chính.
+#
+# Tên asset thật trên release v3.0.0 (đối chiếu GitHub API 01/12):
+#   SukiSU_Nova_v3.0.0_35000-arm64-v8a-release.apk
+#   lkm-aarch64-android17-6.18_kernelsu.ko
+# Tức build number là 35000 (không phải 30000) và APK có hậu tố ABI. Thiếu một
+# trong hai thứ đó là 404 -> script bỏ qua root mà build vẫn báo thành công.
+SUKISU_NOVA_VER=3.0.0
+SUKISU_NOVA_BUILD=35000
+SUKISU_NOVA_ABI=arm64-v8a
+BASE_LEGACY="https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/download/v${SUKISU_VER}"
+BASE_NOVA="https://github.com/SukiSU-Nova/SukiSU-Nova/releases/download/v${SUKISU_NOVA_VER}"
+APK_NAME_LEGACY="SukiSU_v${SUKISU_VER}_${SUKISU_BUILD}-release.apk"
+APK_NAME_NOVA="SukiSU_Nova_v${SUKISU_NOVA_VER}_${SUKISU_NOVA_BUILD}-${SUKISU_NOVA_ABI}-release.apk"
+
+# Mặc định dùng Nova; đặt sukisu_url_legacy=true để ưu tiên đường cũ.
+SUKISU_USE_LEGACY=$(grep -m1 '^sukisu_url_legacy=' "$work_dir/config.env" 2>/dev/null | cut -d= -f2 | tr -d ' \r\n')
+if [ "$SUKISU_USE_LEGACY" = "true" ]; then
+    BASE="$BASE_LEGACY"
+    APK_NAME_DEFAULT="$APK_NAME_LEGACY"
+    ALT_BASE="$BASE_NOVA"
+    ALT_APK_NAME="$APK_NAME_NOVA"
+    MANAGER_VER="$SUKISU_VER"
+    ALT_MANAGER_VER="$SUKISU_NOVA_VER"
+    SUKISU_API_REFS=("SukiSU-Ultra/SukiSU-Ultra|v${SUKISU_VER}" "SukiSU-Nova/SukiSU-Nova|v${SUKISU_NOVA_VER}")
+else
+    BASE="$BASE_NOVA"
+    APK_NAME_DEFAULT="$APK_NAME_NOVA"
+    ALT_BASE="$BASE_LEGACY"
+    ALT_APK_NAME="$APK_NAME_LEGACY"
+    MANAGER_VER="$SUKISU_NOVA_VER"
+    ALT_MANAGER_VER="$SUKISU_VER"
+    SUKISU_API_REFS=("SukiSU-Nova/SukiSU-Nova|v${SUKISU_NOVA_VER}" "SukiSU-Ultra/SukiSU-Ultra|v${SUKISU_VER}")
+fi
 
 # ---------------------------------------------------------------------------
 # ksud chạy trên HOST: mượn của KernelSU-Next 3.4.2.
@@ -97,7 +133,6 @@ KSUSD="$CACHE/ksud"
 # Manager APK: cho phép override để tránh build gãy khi upstream đổi tên/tag asset.
 SUKISU_MANAGER_URL=$(grep -m1 '^sukisu_manager_url=' "$work_dir/config.env" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
 SUKISU_MANAGER_PATH=$(grep -m1 '^sukisu_manager_path=' "$work_dir/config.env" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
-APK_NAME_DEFAULT="SukiSU_v${SUKISU_VER}_${SUKISU_BUILD}-release.apk"
 APK="$CACHE/$APK_NAME_DEFAULT"
 MANAGER_OK=0
 
@@ -126,15 +161,26 @@ else
     mods "SukiSU: kernel '$BOOT_VER' -> KMI $KMI"
 fi
 
-KO="$CACHE/lkm-${ARCH}-${KMI}_kernelsu.ko"
-if ! fetch "$BASE/lkm-${ARCH}-${KMI}_kernelsu.ko" "$KO" 200000; then
-    error "SukiSU: v$SUKISU_VER không có module cho KMI '$KMI' (${ARCH})"
-    error "SukiSU: các KMI mà v$SUKISU_VER phát hành:"
-    for k in android12-5.10 android13-5.10 android13-5.15 android14-5.15 android14-6.1 android15-6.6 android16-6.12 android17-6.18; do
-        error "             ${k}"
-    done
-    error "SukiSU: đặt sukisu=false nếu máy này không nằm trong danh sách."
-    exit 1
+KO_NAME="lkm-${ARCH}-${KMI}_kernelsu.ko"
+KO="$CACHE/$KO_NAME"
+if ! fetch "$BASE/$KO_NAME" "$KO" 200000; then
+    warn "SukiSU: nguồn chính không có $KO_NAME - thử nguồn dự phòng"
+    if fetch "$ALT_BASE/$KO_NAME" "$KO" 200000; then
+        # Nguồn dự phòng có module -> dùng luôn nguồn đó cho manager APK, tránh
+        # tải module từ một bản và manager từ bản khác.
+        OLD_BASE="$BASE"; OLD_APK="$APK_NAME_DEFAULT"; OLD_VER="$MANAGER_VER"
+        BASE="$ALT_BASE"; APK_NAME_DEFAULT="$ALT_APK_NAME"; MANAGER_VER="$ALT_MANAGER_VER"
+        ALT_BASE="$OLD_BASE"; ALT_APK_NAME="$OLD_APK"; ALT_MANAGER_VER="$OLD_VER"
+        warn "SukiSU: dùng nguồn dự phòng cho cả module và manager"
+    else
+        error "SukiSU: không có module cho KMI '$KMI' (${ARCH}) ở cả 2 nguồn"
+        error "SukiSU: các KMI mà v$MANAGER_VER phát hành:"
+        for k in android12-5.10 android13-5.10 android13-5.15 android14-5.15 android14-6.1 android15-6.6 android16-6.12 android17-6.18; do
+            error "             ${k}"
+        done
+        error "SukiSU: đặt sukisu=false nếu máy này không nằm trong danh sách."
+        exit 1
+    fi
 fi
 mods "SukiSU: module lkm-${ARCH}-${KMI}_kernelsu.ko ($(stat -c%s "$KO") byte)"
 
@@ -260,10 +306,25 @@ obtain_manager_apk() {
     fi
     warn "SukiSU: không tải được manager APK mặc định ($APK_NAME_DEFAULT)"
 
-    # Try to discover a release APK asset name via GitHub API (best-effort)
+    # Nguồn chính 404 -> thử nguồn còn lại (SukiSU-Ultra <-> Nova đã đổi tên,
+    # tag cũ có thể biến mất bất cứ lúc nào).
+    APK="$CACHE/$ALT_APK_NAME"
+    if fetch "$ALT_BASE/$ALT_APK_NAME" "$APK" 10000000; then
+        MANAGER_OK=1
+        mods "SukiSU: manager $ALT_APK_NAME (nguồn dự phòng)"
+        return 0
+    fi
+    warn "SukiSU: không tải được manager APK ở cả 2 nguồn"
+
+    # Try to discover a release APK asset name via GitHub API (best-effort).
+    # Thử lần lượt cả hai repo: repo đã từng đổi tên nên chỉ tin URL cố định
+    # là không đủ.
     if command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-        url=$(curl -fsSL --connect-timeout 20 --max-time 40 \
-            "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/releases/tags/v${SUKISU_VER}" 2>/dev/null \
+        for ref in "${SUKISU_API_REFS[@]}"; do
+            repo="${ref%%|*}"
+            tag="${ref##*|}"
+            url=$(curl -fsSL --connect-timeout 20 --max-time 40 \
+                "https://api.github.com/repos/${repo}/releases/tags/${tag}" 2>/dev/null \
             | python3 -c 'import json,sys
 try:
     d=json.load(sys.stdin)
@@ -300,7 +361,8 @@ if best:
                     return 0
                 fi
             fi
-        fi
+            fi
+        done
     fi
 
     warn "SukiSU: không lấy được manager APK. Boot đã được vá root; có thể cài manager sau (Toolbox/OTA) hoặc đặt sukisu_manager_url/sukisu_manager_path trong config.env."
@@ -354,7 +416,7 @@ elif [ -d "$IMG/product" ]; then
         warn "SukiSU: lib lớn nhất chỉ $big_sz byte - có thể thiếu ksud, manager sẽ báo 'chưa cài đặt'"
     fi
     mods "SukiSU: lib arm64 -> product/app/SukiSUUltra/lib/arm64 ($lib_count file, lớn nhất $big)"
-    mods "SukiSU: manager v$SUKISU_VER -> product/app/SukiSUUltra"
+    mods "SukiSU: manager v$MANAGER_VER -> product/app/SukiSUUltra"
 else
     warn "SukiSU: không thấy product/ - manager không được cài sẵn"
 fi
