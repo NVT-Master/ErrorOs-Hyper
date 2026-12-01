@@ -134,6 +134,10 @@ service erroros_cpufreq_cap /system/bin/sh /system_ext/etc/erroros_cpufreq_cap.s
     seclabel u:r:su:s0
     disabled
 
+# Start after filesystems are mounted; the boot-completed trigger is a fallback.
+on post-fs-data
+    start erroros_cpufreq_cap
+
 on property:sys.boot_completed=1
     start erroros_cpufreq_cap
 RC
