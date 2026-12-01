@@ -18,6 +18,10 @@ source "$WORK_DIR/functions.sh"
 MAIN_FOLDER="$WORK_DIR/build/baserom/images"
 SRC_DIR="$WORK_DIR/bin/modfile/UpdateFile/Apps_Replace"
 FINDER="$SRC_DIR/find_apk_by_package.py"
+# bump_versioncode.py dựng lại zip -> .so (lưu uncompressed) lệch căn lề trang.
+# realign_apk.py ghi lại zip, đệm extra-field để .so canh 4096 và resources.arsc
+# canh 4 - nếu không, app có extractNativeLibs=false sẽ không nạp được native lib.
+REALIGN="$WORK_DIR/bin/tools/realign_apk.py"
 
 # App đã thay thì không cho kho cập nhật đè (xem khối bump bên dưới).
 # pin_app_versions trong config.env: danh sách package, cách nhau bởi dấu cách.
@@ -102,15 +106,33 @@ for apk in "${apks[@]}"; do
         done
         if [ "$pinned" = true ]; then
             if python3 "$SRC_DIR/bump_versioncode.py" "$appdir/$base" "$PIN_CODE" >/dev/null 2>&1; then
-                got=$(python3 "$SRC_DIR/bump_versioncode.py" --show "$appdir/$base" 2>/dev/null)
-                case "$got" in
-                    *"=$PIN_CODE"*)
-                        mods "Apps_Replace: $pkg -> versionCode $PIN_CODE, kho sẽ không chào cập nhật"
-                        ;;
-                    *)
-                        warn "Apps_Replace: $pkg - bump versionCode không đọc lại được ($got)"
-                        ;;
-                esac
+                realigned=true
+                if [ ! -f "$REALIGN" ]; then
+                    warn "Apps_Replace: $pkg - thiếu realign_apk.py, .so có thể lệch căn lề"
+                else
+                    tmp="$appdir/$base.realign"
+                    if python3 "$REALIGN" "$appdir/$base" "$tmp" >/dev/null 2>&1 \
+                        && unzip -t "$tmp" >/dev/null 2>&1 \
+                        && mv -f "$tmp" "$appdir/$base"; then
+                        :
+                    else
+                        rm -f "$tmp"
+                        cp -f "$apk" "$appdir/$base"
+                        realigned=false
+                        warn "Apps_Replace: $pkg - realign thất bại, trả lại APK gốc (mất pin versionCode)"
+                    fi
+                fi
+                if [ "$realigned" = true ]; then
+                    got=$(python3 "$SRC_DIR/bump_versioncode.py" --show "$appdir/$base" 2>/dev/null)
+                    case "$got" in
+                        *"=$PIN_CODE"*)
+                            mods "Apps_Replace: $pkg -> versionCode $PIN_CODE, kho sẽ không chào cập nhật"
+                            ;;
+                        *)
+                            warn "Apps_Replace: $pkg - bump versionCode không đọc lại được ($got)"
+                            ;;
+                    esac
+                fi
             else
                 warn "Apps_Replace: $pkg - bump versionCode thất bại, kho vẫn có thể ghi đè"
             fi
